@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+  <title>入水タイミング計算｜カルブレンド</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    html,body{height:100%;background:#F2F2F7;font-family:-apple-system,"Helvetica Neue",Arial,sans-serif}
+    #root{height:100%}
+    input[type="text"],input[type="number"],input[type="date"]{
+      display:block;width:100%;padding:11px 12px;font-size:16px;
+      border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#111;
+      outline:none;-webkit-appearance:none;appearance:none}
+    input:focus{border-color:#378ADD;box-shadow:0 0 0 3px rgba(55,138,221,.15)}
+    textarea{
+      display:block;width:100%;padding:11px 12px;font-size:13px;
+      border:1px solid #D1D5DB;border-radius:8px;background:#fff;color:#111;
+      outline:none;resize:vertical;font-family:monospace;line-height:1.5}
+    textarea:focus{border-color:#378ADD;box-shadow:0 0 0 3px rgba(55,138,221,.15)}
+    button{font-family:inherit}
+    ::-webkit-scrollbar{width:4px}
+    ::-webkit-scrollbar-thumb{background:#D1D5DB;border-radius:2px}
+    #loading{position:fixed;inset:0;background:#F2F2F7;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;z-index:100}
+    #loading p{font-size:14px;color:#6B7280}
+  </style>
+</head>
+<body>
+<div id="loading"><div style="font-size:32px">🌾</div><p>アプリを読み込み中...</p></div>
+<div id="root"></div>
+<script type="text/babel">
+const{useState,useMemo,useRef,useEffect}=React;
+const TARGET=100;
+const LS_KEY="carblendu_v2";
+const COEFFS=[
+  {label:"16℃以上",min:16,max:Infinity,coeff:1.0},
+  {label:"15℃代",min:15,max:15.999,coeff:2/3},
+  {label:"14℃代",min:14,max:14.999,coeff:1/3},
+  {label:"13℃代",min:13,max:13.999,coeff:.25},
+  {label:"12℃以下",min:-Infinity,max:12.999,coeff:0},
+];
+function lsLoad(){try{const r=localStorage.getItem(LS_KEY);return r?JSON.parse(r):null;}catch(e){return null;}}
+function lsSave(d){try{localStorage.setItem(LS_KEY,JSON.stringify(d));}catch(e){}}
+function parseJMAText(text){
+  const results=[],seen=new Set();
+  const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l);
+  function isDay(s){const n=parseInt(s,10);return !isNaN(n)&&n>=1&&n<=31&&String(n)===s;}
+  function tryTemp(cols,start){
+    if(cols.length<start+4)return null;
+    for(let i=0;i<3;i++){const v=parseFloat(cols[start+i]);if(isNaN(v)||v<0)return null;}
+    const s=cols[start+3];
+    if(!s||s==="///"||s==="×"||s==="")return null;
+    const v=parseFloat(s);
+    return(!isNaN(v)&&v>=-40&&v<=50)?parseFloat(v.toFixed(1)):null;
+  }
+  let pendingDay=null,pendingSkips=0;
+  for(const line of lines){
+    const cols=line.split("\t").map(c=>c.replace(/[）)]/g,"").trim());
+    if(cols.length===1&&isDay(cols[0])){pendingDay=parseInt(cols[0],10);pendingSkips=0;continue;}
+    if(pendingDay!==null){
+      const temp=tryTemp(cols,0);
+      if(temp!==null){if(!seen.has(pendingDay)){seen.add(pendingDay);results.push({day:pendingDay,temp});}pendingDay=null;pendingSkips=0;}
+      else{pendingSkips++;if(pendingSkips>5){pendingDay=null;pendingSkips=0;}}
+      continue;
+    }
+    if(isDay(cols[0])&&!seen.has(parseInt(cols[0],10))){
+      const day=parseInt(cols[0],10),temp=tryTemp(cols,1);
+      if(temp!==null){seen.add(day);results.push({day,temp});}
+    }
+  }
+  return results.sort((a,b)=>a.day-b.day);
+}
+const S={bg:"#fff",bg2:"#F2F2F7",bg3:"#E5E5EA",green:"#1D9E75",blue:"#378ADD",amber:"#BA7517",txt:"#111827",txt2:"#6B7280",txt3:"#9CA3AF",border:"#E5E7EB",border2:"#D1D5DB"};
+const card={background:S.bg,borderRadius:16,border:"1px solid "+S.border,boxShadow:"0 1px 6px rgba(0,0,0,.05)"};
+function getCoeff(t){const r=COEFFS.find(c=>t>=c.min&&t<=c.max);return r?r.coeff:0;}
+function showCoeff(c){if(c===null)return"—";if(Math.abs(c-2/3)<.001)return"0.667";if(Math.abs(c-1/3)<.001)return"0.333";return c.toFixed(3);}
+function addDays(s,n){const d=new Date(s);d.setDate(d.getDate()+n);return d;}
+function jmDate(d){return(d.getMonth()+1)+"月"+d.getDate()+"日";}
+function jmDateFull(d){return d.getFullYear()+"年"+(d.getMonth()+1)+"月"+d.getDate()+"日";}
+
+function App(){
+  const saved=useMemo(()=>lsLoad(),[]);
+  const[page,setPage]=useState(saved?.page||"home");
+  const[sowDate,setSowDate]=useState(saved?.sowDate||"");
+  const[variety,setVariety]=useState(saved?.variety||"");
+  const[days,setDays]=useState(saved?.days||[]);
+  const[lastImportCount,setLastImportCount]=useState(saved?.lastImportCount||0);
+  const[manualVal,setManualVal]=useState("");
+  const[editIdx,setEditIdx]=useState(null);
+  const[editVal,setEditVal]=useState("");
+  const[showList,setShowList]=useState(false);
+  const[pasteOpen,setPasteOpen]=useState(false);
+  const[pasteYear,setPasteYear]=useState(new Date().getFullYear());
+  const[pasteMonth,setPasteMonth]=useState(new Date().getMonth()+1);
+  const[pasteText,setPasteText]=useState("");
+  const[parsed,setParsed]=useState([]);
+  const[parseMsg,setParseMsg]=useState("");
+  const[showClearConfirm,setShowClearConfirm]=useState(false);
+  const[showResetConfirm,setShowResetConfirm]=useState(false);
+  const[showDaysResetConfirm,setShowDaysResetConfirm]=useState(false);
+  const editRef=useRef(null);
+
+  // 自動保存
+  useEffect(()=>{lsSave({page,sowDate,variety,days,lastImportCount});},[page,sowDate,variety,days,lastImportCount]);
+  useEffect(()=>{const el=document.getElementById("loading");if(el)el.style.display="none";},[]);
+  useEffect(()=>{if(editIdx!==null&&editRef.current){editRef.current.focus();editRef.current.select();}},[editIdx]);
+
+  const rows=useMemo(()=>{
+    let cum=0;
+    return days.map((d,i)=>{
+      const dayNum=i+1,acc=dayNum>=2;
+      const coeff=acc?getCoeff(d.temp):null;
+      const daily=acc?d.temp*getCoeff(d.temp):0;
+      cum+=daily;
+      return{dayNum,date:addDays(sowDate,i+1),temp:d.temp,source:d.source,coeff,daily,cum,acc};
+    });
+  },[days,sowDate]);
+
+  const total=rows.length?rows[rows.length-1].cum:0;
+  const hitIdx=rows.findIndex(r=>r.cum>=TARGET);
+  const hit=hitIdx>=0;
+  const waterDate=hit?rows[hitIdx].date:null;
+  const nextNum=days.length+1;
+  const nextDate=sowDate?addDays(sowDate,days.length+1):null;
+  const pct=Math.min((total/TARGET)*100,100);
+  const isFirst=days.length===0;
+  const barColor=hit?S.green:total>=80?S.amber:S.blue;
+
+  function addManual(){const v=parseFloat(manualVal);if(isNaN(v))return;setDays(p=>[...p,{temp:v,source:"manual"}]);setManualVal("");setLastImportCount(0);}
+  function saveEdit(i){const v=parseFloat(editVal);if(!isNaN(v))setDays(p=>p.map((d,idx)=>idx===i?{temp:v,source:"edited"}:d));setEditIdx(null);setEditVal("");}
+
+  function exportToExcel(){
+    const XLSX=window.XLSX;
+    if(!XLSX){alert("Excel出力ライブラリが読み込まれていません。");return;}
+    const meta=[["カルブレンド　入水タイミング計算"],[],["播種日",sowDate?jmDateFull(new Date(sowDate)):""],["品種名",variety||"—"],["入水判定日",hit&&waterDate?jmDateFull(waterDate):"未達成"],["達成日数",hit?rows[hitIdx].dayNum+"日目":"—"],[],["日付","日目","入力種別","平均気温(℃)","みなし係数","みなし気温(℃)","みなし積算気温(℃)","備考"]];
+    rows.forEach((r,i)=>{
+      const srcLabel=r.source==="auto"?"自動取得":r.source==="edited"?"修正済":"手動入力";
+      const notes=[];
+      if(!r.acc)notes.push("積算対象外");
+      if(r.cum>=TARGET&&(i===0||rows[i-1].cum<TARGET))notes.push("★入水");
+      meta.push([jmDate(r.date),r.dayNum,srcLabel,r.temp,r.coeff!==null?parseFloat(showCoeff(r.coeff)):null,r.acc?parseFloat(r.daily.toFixed(2)):null,parseFloat(r.cum.toFixed(1)),notes.join(" ")]);
+    });
+    const ws=XLSX.utils.aoa_to_sheet(meta);
+    ws["!cols"]=[{wch:10},{wch:6},{wch:10},{wch:14},{wch:10},{wch:14},{wch:16},{wch:10}];
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,ws,"積算データ");
+    XLSX.writeFile(wb,"入水タイミング_"+(sowDate||"data")+".xlsx");
+  }
+
+  function resetDaysOnly(){setDays([]);setLastImportCount(0);setShowDaysResetConfirm(false);setEditIdx(null);setShowList(false);}
+  function resetAll(){
+    const initPage="home";
+    setPage(initPage);setDays([]);setSowDate("");setVariety("");setManualVal("");setEditIdx(null);
+    setLastImportCount(0);
+    setShowList(false);setPasteOpen(false);setPasteYear(new Date().getFullYear());setPasteMonth(new Date().getMonth()+1);
+    setPasteText("");setParsed([]);setParseMsg("");
+    lsSave({page:initPage,sowDate:"",variety:"",days:[],lastImportCount:0});
+  }
+  function undoLastImport(){
+    if(!lastImportCount)return;
+    setDays(p=>p.slice(0,-lastImportCount));
+    setLastImportCount(0);
+  }
+  function handleParse(){
+    if(!pasteText.trim()){setParseMsg("テキストを貼り付けてください。");return;}
+    const result=parseJMAText(pasteText);
+    if(!result.length){setParseMsg("気温データが読み取れませんでした。\n気象庁の表を正しくコピーしたか確認してください。");setParsed([]);return;}
+    setParsed(result);setParseMsg(result.length+"日分の日平均気温を読み取りました。");
+  }
+  function clearPaste(){setPasteText("");setParsed([]);setParseMsg("");setShowClearConfirm(false);}
+  function handleImport(){
+    if(!parsed.length||!sowDate)return;
+    const nDate=addDays(sowDate,days.length+1);
+    const ny=nDate.getFullYear(),nm=nDate.getMonth()+1,nd=nDate.getDate();
+    const pasteFirst=new Date(pasteYear,pasteMonth-1,1);
+    const expectedFirst=new Date(ny,nm-1,1);
+    if(pasteFirst<expectedFirst){setParseMsg("⚠ "+pasteYear+"年"+pasteMonth+"月のデータはすでに入力済みです。\n次に必要なのは "+ny+"年"+nm+"月"+nd+"日 以降のデータです。");return;}
+    if(pasteFirst>expectedFirst){setParseMsg("⚠ "+pasteYear+"年"+pasteMonth+"月を取り込む前に\n"+ny+"年"+nm+"月のデータが必要です。");return;}
+    const toAdd=parsed.filter(e=>e.day>=nd);
+    if(!toAdd.length){setParseMsg("⚠ インポートできる日付がありません。\n"+pasteMonth+"月"+nd+"日以降のデータが必要です。");return;}
+    setDays(p=>[...p,...toAdd.map(e=>({temp:e.temp,source:"auto"}))]);
+    setLastImportCount(toAdd.length);
+    setPasteOpen(false);setPasteText("");setParsed([]);setParseMsg("");
+  }
+
+  // ── HOME ──────────────────────────────────────────────────────
+  if(page==="home")return(
+    <div style={{minHeight:"100vh",background:S.bg2,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:"2rem 1rem"}}>
+      <p style={{fontSize:12,color:S.txt2,letterSpacing:"0.14em",fontWeight:500,marginBottom:8}}>カルブレンド</p>
+      <h1 style={{fontSize:26,fontWeight:700,color:S.txt,textAlign:"center",marginBottom:8}}>入水タイミング計算</h1>
+      <p style={{fontSize:14,color:S.txt2,textAlign:"center",marginBottom:32,lineHeight:1.8}}>播種日から日々の気温を入力し<br/>みなし積算100℃の入水日をお知らせします</p>
+      <div style={{...card,width:"100%",maxWidth:360,padding:"1.5rem",marginBottom:20}}>
+        <label style={{fontSize:13,color:S.txt2,display:"block",marginBottom:6,fontWeight:500}}>品種名（任意）</label>
+        <input type="text" value={variety} onChange={e=>setVariety(e.target.value)} placeholder="例：コシヒカリBL" style={{marginBottom:18}}/>
+        <label style={{fontSize:13,color:S.txt2,display:"block",marginBottom:6,fontWeight:500}}>播種日</label>
+        <input type="date" value={sowDate} onChange={e=>setSowDate(e.target.value)} style={{marginBottom:22}}/>
+        <button onClick={()=>sowDate&&setPage("input")} disabled={!sowDate}
+          style={{width:"100%",padding:"14px",borderRadius:10,border:"none",background:sowDate?S.green:"#E5E7EB",color:sowDate?"#fff":"#9CA3AF",fontSize:16,fontWeight:700,cursor:sowDate?"pointer":"not-allowed"}}>
+          開始する
+        </button>
+      </div>
+      <div style={{...card,width:"100%",maxWidth:360,padding:"1rem 1.25rem"}}>
+        <p style={{fontSize:13,color:S.txt,marginBottom:8,fontWeight:700}}>積算ルール</p>
+        <p style={{fontSize:12,color:S.txt2,lineHeight:1.75,marginBottom:10}}>播種日は0日目。翌日（1日目）は記録のみで積算対象外。<br/>2日目からみなし係数をかけて積算します。</p>
+        <table style={{width:"100%",fontSize:13,borderCollapse:"collapse"}}>
+          <tbody>{COEFFS.map(r=>(
+            <tr key={r.label}>
+              <td style={{padding:"3px 0",color:S.txt,fontWeight:500}}>{r.label}</td>
+              <td style={{padding:"3px 0",textAlign:"right",color:S.txt2}}>× {showCoeff(r.coeff)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  // ── INPUT ──────────────────────────────────────────────────────
+  return(
+    <div style={{minHeight:"100vh",background:S.bg2,paddingBottom:48}}>
+      <div style={{background:S.bg,borderBottom:"1px solid "+S.border,padding:"0.875rem 1.25rem",display:"flex",alignItems:"center",gap:12,position:"sticky",top:0,zIndex:10}}>
+        <button onClick={()=>setShowResetConfirm(true)} style={{background:"none",border:"none",cursor:"pointer",fontSize:14,color:S.blue,padding:0,fontWeight:500}}>← 最初へ</button>
+        <span style={{flex:1,textAlign:"right",fontSize:12,color:S.txt2}}>{sowDate?jmDateFull(new Date(sowDate)):""}{variety?"　"+variety:""}</span>
+        <span style={{fontSize:11,color:S.green,fontWeight:600}}>💾 保存済</span>
+      </div>
+
+      {showResetConfirm&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:200,display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem"}}>
+          <div style={{background:S.bg,borderRadius:18,padding:"1.75rem 1.5rem",width:"100%",maxWidth:320,boxShadow:"0 12px 40px rgba(0,0,0,0.25)"}}>
+            <div style={{fontSize:22,marginBottom:10,textAlign:"center"}}>🔄</div>
+            <div style={{fontSize:17,fontWeight:700,color:S.txt,marginBottom:8,textAlign:"center"}}>すべてリセット</div>
+            <div style={{fontSize:13,color:S.txt2,marginBottom:22,lineHeight:1.7,textAlign:"center"}}>入力した気温データ・播種日・品種名を<br/>すべて消去します。<br/><span style={{color:"#DC2626",fontWeight:600}}>この操作は元に戻せません。</span></div>
+            <div style={{display:"flex",gap:10}}>
+              <button onClick={()=>setShowResetConfirm(false)} style={{flex:1,padding:"13px",borderRadius:10,border:"1px solid "+S.border2,background:"none",fontSize:15,fontWeight:600,color:S.txt,cursor:"pointer"}}>いいえ</button>
+              <button onClick={()=>{setShowResetConfirm(false);resetAll();}} style={{flex:1,padding:"13px",borderRadius:10,border:"none",background:"#DC2626",fontSize:15,fontWeight:700,color:"#fff",cursor:"pointer"}}>はい・リセット</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div style={{padding:"1.25rem 1rem",maxWidth:440,margin:"0 auto"}}>
+
+        {/* プログレス */}
+        <div style={{...card,padding:"1.5rem",marginBottom:14}}>
+          <div style={{display:"flex",justifyContent:"space-between",marginBottom:8}}>
+            <span style={{fontSize:13,color:S.txt2,fontWeight:500}}>みなし積算気温</span>
+            <span style={{fontSize:13,color:S.txt2}}>目標：100℃</span>
+          </div>
+          <div style={{fontSize:44,fontWeight:700,color:barColor,marginBottom:14,lineHeight:1}}>{total.toFixed(1)}<span style={{fontSize:18,marginLeft:4,fontWeight:400}}>℃</span></div>
+          <div style={{background:S.bg3,borderRadius:8,height:12,overflow:"hidden",marginBottom:6}}>
+            <div style={{height:"100%",borderRadius:8,background:barColor,width:pct+"%",transition:"width .5s ease"}}/>
+          </div>
+          <div style={{display:"flex",justifyContent:"space-between"}}>
+            <span style={{fontSize:11,color:S.txt3}}>0℃</span>
+            <span style={{fontSize:11,color:S.txt3}}>100℃</span>
+          </div>
+        </div>
+
+        {/* 入水達成バナー（達成後も常時表示） */}
+        {hit&&waterDate&&(
+          <div style={{background:"#ECFDF5",border:"2px solid #1D9E75",borderRadius:16,padding:"1.25rem 1.5rem",marginBottom:14,textAlign:"center"}}>
+            <div style={{fontSize:13,color:"#065F46",fontWeight:700,marginBottom:4}}>🌾 入水タイミング達成</div>
+            <div style={{fontSize:28,fontWeight:700,color:"#064E3B",marginBottom:4}}>{jmDateFull(waterDate)}</div>
+            <div style={{fontSize:13,color:"#065F46"}}>播種から {rows[hitIdx].dayNum} 日目で100℃に達しました</div>
+            <div style={{fontSize:12,color:"#047857",marginTop:6}}>引き続き生育温度を記録できます</div>
+          </div>
+        )}
+
+        {/* Stats */}
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+          {[
+            {label:"入力日数",val:days.length+" 日"},
+            {label:hit?"100℃超過":"残り",val:hit?"+"+(total-TARGET).toFixed(1)+"℃":Math.max(0,TARGET-total).toFixed(1)+"℃",green:hit},
+          ].map(item=>(
+            <div key={item.label} style={{...card,padding:"0.875rem 1rem"}}>
+              <div style={{fontSize:12,color:S.txt2,marginBottom:4}}>{item.label}</div>
+              <div style={{fontSize:20,fontWeight:700,color:item.green?S.green:S.txt}}>{item.val}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* 気象庁コピペ（達成後も表示） */}
+        <div style={{...card,marginBottom:14}}>
+          <button onClick={()=>{setPasteOpen(v=>!v);if(!pasteOpen){setPasteText("");setParsed([]);setParseMsg("");}}}
+            style={{width:"100%",padding:"1rem 1.25rem",background:"none",border:"none",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <div style={{display:"flex",alignItems:"center",gap:10}}>
+              <span style={{fontSize:22}}>📋</span>
+              <div style={{textAlign:"left"}}>
+                <div style={{fontSize:14,fontWeight:700,color:S.txt}}>気象庁データをコピペ取り込み</div>
+                <div style={{fontSize:11,color:S.txt2}}>気象庁サイトの表をコピーして貼り付け</div>
+              </div>
+            </div>
+            <span style={{fontSize:13,color:S.blue,flexShrink:0}}>{pasteOpen?"▲ 閉じる":"▼ 開く"}</span>
+          </button>
+
+          {/* 直前インポート取り消しバナー */}
+          {lastImportCount>0&&(
+            <div style={{margin:"0 1rem 0.75rem",padding:"10px 14px",background:"#FFF7ED",border:"1px solid #FED7AA",borderRadius:10,display:"flex",alignItems:"center",justifyContent:"space-between",gap:8}}>
+              <div>
+                <div style={{fontSize:13,fontWeight:700,color:"#92400E"}}>📥 直前のインポート：{lastImportCount}日分</div>
+                <div style={{fontSize:11,color:"#B45309",marginTop:2}}>間違えた場合はここで取り消せます</div>
+              </div>
+              <button onClick={undoLastImport}
+                style={{flexShrink:0,padding:"7px 14px",borderRadius:8,border:"1.5px solid #F97316",background:"#FFF7ED",fontSize:13,fontWeight:700,color:"#EA580C",cursor:"pointer"}}>
+                取り消す
+              </button>
+            </div>
+          )}
+          {pasteOpen&&(
+            <div style={{borderTop:"1px solid "+S.border,padding:"1rem 1.25rem"}}>
+              <div style={{background:"#EFF6FF",border:"1px solid #BFDBFE",borderRadius:12,padding:"12px 14px",marginBottom:14}}>
+                <div style={{fontSize:13,fontWeight:700,color:"#1E40AF",marginBottom:8}}>📖 操作手順</div>
+                <ol style={{fontSize:13,color:"#1E40AF",paddingLeft:18,lineHeight:2}}>
+                  <li>下のリンクから気象庁のサイトを開く</li>
+                  <li>地点を選んで日ごとのデータページへ</li>
+                  <li>表を全選択してコピー（Ctrl+A → Ctrl+C）</li>
+                  <li>下のテキスト欄に貼り付け（Ctrl+V）</li>
+                  <li>「解析する」をタップ</li>
+                </ol>
+                <a href="https://www.data.jma.go.jp/stats/etrn/index.php" target="_blank" rel="noopener noreferrer"
+                  style={{display:"inline-block",marginTop:10,padding:"8px 14px",background:S.blue,color:"#fff",borderRadius:8,fontSize:13,fontWeight:700,textDecoration:"none"}}>
+                  気象庁「例：新潟県」地点選択を開く →
+                </a>
+              </div>
+              <div style={{fontSize:13,fontWeight:700,color:S.txt,marginBottom:8}}>貼り付けるデータの年月</div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+                <div>
+                  <label style={{fontSize:12,color:S.txt2,display:"block",marginBottom:4}}>年</label>
+                  <input type="number" value={pasteYear} onChange={e=>setPasteYear(parseInt(e.target.value)||pasteYear)} min="2000" max={new Date().getFullYear()} style={{width:"100%",boxSizing:"border-box"}}/>
+                </div>
+                <div>
+                  <label style={{fontSize:12,color:S.txt2,display:"block",marginBottom:4}}>月</label>
+                  <select value={pasteMonth} onChange={e=>setPasteMonth(parseInt(e.target.value))}
+                    style={{width:"100%",boxSizing:"border-box",padding:"11px 10px",fontSize:16,border:"1px solid #D1D5DB",borderRadius:8,background:"#fff",color:"#111",outline:"none",WebkitAppearance:"none",appearance:"none"}}>
+                    {[1,2,3,4,5,6,7,8,9,10,11,12].map(m=><option key={m} value={m}>{m}月</option>)}
+                  </select>
+                </div>
+              </div>
+              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:6}}>
+                <div style={{fontSize:13,fontWeight:700,color:S.txt}}>コピーしたデータを貼り付け</div>
+                {pasteText.trim()&&(<button onClick={()=>setShowClearConfirm(true)} style={{background:"none",border:"1px solid #FCA5A5",borderRadius:6,padding:"3px 10px",fontSize:12,color:"#DC2626",cursor:"pointer",fontWeight:500}}>🗑 クリア</button>)}
+              </div>
+              <textarea rows={6} value={pasteText} onChange={e=>{setPasteText(e.target.value);setParsed([]);setParseMsg("");}} placeholder={"ここに気象庁の表をそのまま貼り付けてください"} style={{marginBottom:10}}/>
+              {showClearConfirm&&(
+                <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",zIndex:100,display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem"}}>
+                  <div style={{background:S.bg,borderRadius:16,padding:"1.5rem",width:"100%",maxWidth:320,boxShadow:"0 8px 32px rgba(0,0,0,0.2)"}}>
+                    <div style={{fontSize:18,marginBottom:8}}>🗑️</div>
+                    <div style={{fontSize:16,fontWeight:700,color:S.txt,marginBottom:8}}>貼り付けデータを削除</div>
+                    <div style={{fontSize:14,color:S.txt2,marginBottom:20,lineHeight:1.6}}>貼り付けたデータと解析結果をすべて消去します。よろしいですか？</div>
+                    <div style={{display:"flex",gap:10}}>
+                      <button onClick={()=>setShowClearConfirm(false)} style={{flex:1,padding:"12px",borderRadius:10,border:"1px solid "+S.border2,background:"none",fontSize:15,fontWeight:600,color:S.txt,cursor:"pointer"}}>いいえ</button>
+                      <button onClick={clearPaste} style={{flex:1,padding:"12px",borderRadius:10,border:"none",background:"#DC2626",fontSize:15,fontWeight:700,color:"#fff",cursor:"pointer"}}>はい・削除</button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              <button onClick={handleParse} disabled={!pasteText.trim()}
+                style={{width:"100%",padding:"13px",borderRadius:10,border:"none",marginBottom:10,background:pasteText.trim()?S.blue:"#E5E7EB",color:pasteText.trim()?"#fff":"#9CA3AF",fontSize:15,fontWeight:700,cursor:pasteText.trim()?"pointer":"not-allowed"}}>
+                解析する
+              </button>
+              {parseMsg&&(
+                <div style={{background:parsed.length?"#EFF6FF":"#FEF2F2",border:"1px solid "+(parsed.length?"#BFDBFE":"#FCA5A5"),borderRadius:10,padding:"10px 14px",fontSize:13,color:parsed.length?"#1E40AF":"#7F1D1D",whiteSpace:"pre-wrap",lineHeight:1.6,marginBottom:10}}>
+                  {parsed.length?"✅ ":"⚠️ "}{parseMsg}
+                </div>
+              )}
+              {parsed.length>0&&(
+                <div>
+                  <div style={{maxHeight:200,overflowY:"auto",borderRadius:8,border:"1px solid "+S.border,marginBottom:10}}>
+                    <table style={{width:"100%",fontSize:12,borderCollapse:"collapse"}}>
+                      <thead>
+                        <tr style={{background:S.bg2,position:"sticky",top:0}}>
+                          <th style={{padding:"7px 10px",textAlign:"left",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border}}>日付</th>
+                          <th style={{padding:"7px 10px",textAlign:"right",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border}}>日平均気温</th>
+                          <th style={{padding:"7px 10px",textAlign:"right",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border}}>みなし気温</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {parsed.map(e=>(
+                          <tr key={e.day} style={{borderTop:"1px solid "+S.border}}>
+                            <td style={{padding:"7px 10px",color:S.txt2}}>{pasteMonth}月{e.day}日</td>
+                            <td style={{padding:"7px 10px",textAlign:"right",fontWeight:500}}>{e.temp.toFixed(1)}℃</td>
+                            <td style={{padding:"7px 10px",textAlign:"right",color:S.txt2}}>{(e.temp*getCoeff(e.temp)).toFixed(2)}℃</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <button onClick={handleImport} style={{width:"100%",padding:"14px",borderRadius:10,border:"none",background:S.green,color:"#fff",fontSize:15,fontWeight:700,cursor:"pointer"}}>このデータをインポート</button>
+                  <div style={{fontSize:11,color:S.txt3,marginTop:6,textAlign:"center",lineHeight:1.6}}>※播種翌日以降のデータのみ追加されます<br/>月をまたぐ場合は月ごとに貼り付けてください</div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 手動入力（達成後も表示） */}
+        <div style={{...card,padding:"1.25rem",marginBottom:14}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
+            <span style={{fontSize:14,color:S.txt,fontWeight:500}}>{nextDate?jmDate(nextDate)+"（"+nextNum+"日目）":""}</span>
+            {isFirst&&<span style={{fontSize:11,background:"#FEF3C7",color:"#92400E",borderRadius:5,padding:"2px 8px",fontWeight:500}}>積算対象外</span>}
+          </div>
+          <div style={{fontSize:12,color:S.txt3,marginBottom:12,lineHeight:1.6}}>{isFirst?"1日目（播種翌日）は記録のみ。2日目から積算が始まります。":"日中平均気温を手動入力"}</div>
+          <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:10}}>
+            <input type="number" step="0.1" value={manualVal} onChange={e=>setManualVal(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addManual()} placeholder="例：17.5" style={{flex:1}}/>
+            <span style={{fontSize:15,color:S.txt2,fontWeight:500}}>℃</span>
+          </div>
+          {manualVal!==""&&!isNaN(parseFloat(manualVal))&&(
+            <div style={{padding:"8px 12px",background:S.bg2,borderRadius:8,fontSize:13,color:S.txt2,marginBottom:10}}>
+              {isFirst?"この気温は積算されません（記録のみ）":(()=>{const t=parseFloat(manualVal);const c=getCoeff(t);return"みなし気温："+( t*c).toFixed(2)+"℃（係数 × "+showCoeff(c)+"）";})()}
+            </div>
+          )}
+          <button onClick={addManual} disabled={manualVal===""||isNaN(parseFloat(manualVal))}
+            style={{width:"100%",padding:"13px",borderRadius:10,border:"none",background:manualVal&&!isNaN(parseFloat(manualVal))?S.green:"#E5E7EB",color:manualVal&&!isNaN(parseFloat(manualVal))?"#fff":"#9CA3AF",fontSize:15,fontWeight:700,cursor:"pointer"}}>
+            {isFirst?"記録する":"追加する"}
+          </button>
+        </div>
+
+        {/* 入力値リセット（達成後も表示） */}
+        {rows.length>0&&(
+          <button onClick={()=>setShowDaysResetConfirm(true)}
+            style={{width:"100%",padding:"13px",borderRadius:10,border:"1.5px solid #FCA5A5",background:"none",fontSize:14,fontWeight:600,color:"#DC2626",cursor:"pointer",marginBottom:14,display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+            🗑 入力値をすべてリセット
+          </button>
+        )}
+
+        {showDaysResetConfirm&&(
+          <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:200,display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem"}}>
+            <div style={{background:S.bg,borderRadius:18,padding:"1.75rem 1.5rem",width:"100%",maxWidth:320,boxShadow:"0 12px 40px rgba(0,0,0,0.25)"}}>
+              <div style={{fontSize:22,marginBottom:10,textAlign:"center"}}>🗑️</div>
+              <div style={{fontSize:17,fontWeight:700,color:S.txt,marginBottom:8,textAlign:"center"}}>入力値をオールリセット</div>
+              <div style={{fontSize:13,color:S.txt2,marginBottom:6,lineHeight:1.7,textAlign:"center"}}>入力したすべての気温データを消去します。<br/><b>播種日・品種名は保持されます。</b></div>
+              <div style={{fontSize:12,color:"#DC2626",fontWeight:600,textAlign:"center",marginBottom:20}}>この操作は元に戻せません。</div>
+              <div style={{display:"flex",gap:10}}>
+                <button onClick={()=>setShowDaysResetConfirm(false)} style={{flex:1,padding:"13px",borderRadius:10,border:"1px solid "+S.border2,background:"none",fontSize:15,fontWeight:600,color:S.txt,cursor:"pointer"}}>いいえ</button>
+                <button onClick={resetDaysOnly} style={{flex:1,padding:"13px",borderRadius:10,border:"none",background:"#DC2626",fontSize:15,fontWeight:700,color:"#fff",cursor:"pointer"}}>はい・リセット</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* データ一覧 */}
+        {rows.length>0&&(
+          <div style={{...card}}>
+            <div style={{display:"flex",alignItems:"center",borderBottom:showList?"1px solid "+S.border:"none"}}>
+              <button onClick={()=>{setShowList(v=>!v);setEditIdx(null);}}
+                style={{flex:1,padding:"1rem 1.25rem",background:"none",border:"none",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <span style={{fontSize:14,fontWeight:700,color:S.txt}}>気温データ一覧</span>
+                <span style={{fontSize:13,color:S.blue,fontWeight:500}}>{showList?"▲ 閉じる":"▼ 開く"}</span>
+              </button>
+              <button onClick={exportToExcel} style={{padding:"1rem 1.25rem",background:"none",border:"none",cursor:"pointer",fontSize:13,color:S.green,fontWeight:700,borderLeft:"1px solid "+S.border,display:"flex",alignItems:"center",gap:4}}>
+                📊 出力
+              </button>
+            </div>
+            {showList&&(
+              <div style={{maxHeight:280,overflowY:"auto"}}>
+                <table style={{width:"100%",fontSize:13,borderCollapse:"collapse"}}>
+                  <thead>
+                    <tr style={{background:S.bg2,position:"sticky",top:0,zIndex:1}}>
+                      <th style={{padding:"8px 12px",textAlign:"left",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border}}>日付</th>
+                      <th style={{padding:"8px 12px",textAlign:"right",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border}}>平均気温</th>
+                      <th style={{padding:"8px 12px",textAlign:"right",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border}}>みなし積算</th>
+                      <th style={{padding:"8px 12px",textAlign:"center",color:S.txt2,fontWeight:500,borderBottom:"1px solid "+S.border,width:60}}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r,i)=>(
+                      <tr key={i} style={{borderBottom:"1px solid "+S.border,background:r.cum>=TARGET&&(i===0||rows[i-1].cum<TARGET)?"#ECFDF5":"none"}}>
+                        <td style={{padding:"10px 12px",color:S.txt}}>
+                          <div style={{fontWeight:600}}>{jmDate(r.date)}</div>
+                          <div style={{fontSize:11,color:S.txt2}}>
+                            {r.dayNum}日目 ({r.source==="auto"?"自動":r.source==="edited"?"修正":"手動"})
+                            {r.cum>=TARGET&&(i===0||rows[i-1].cum<TARGET)&&<span style={{marginLeft:4,color:S.green,fontWeight:700}}>🌾入水</span>}
+                          </div>
+                        </td>
+                        <td style={{padding:"10px 12px",textAlign:"right"}}>
+                          {editIdx===i?(
+                            <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:4}}>
+                              <input ref={editRef} type="number" step="0.1" value={editVal} onChange={e=>setEditVal(e.target.value)} onKeyDown={e=>e.key==="Enter"&&saveEdit(i)} style={{width:55,padding:"4px 6px",fontSize:13,textAlign:"right",border:"1px solid "+S.border2,borderRadius:4}}/>
+                              <span style={{fontSize:11,color:S.txt2}}>℃</span>
+                            </div>
+                          ):(
+                            <div>
+                              <div style={{fontWeight:600}}>{r.temp.toFixed(1)}℃</div>
+                              <div style={{fontSize:11,color:S.txt3}}>{r.acc?"×"+showCoeff(r.coeff):"対象外"}</div>
+                            </div>
+                          )}
+                        </td>
+                        <td style={{padding:"10px 12px",textAlign:"right"}}>
+                          <div style={{fontWeight:700,color:r.cum>=TARGET?S.green:S.txt}}>{r.cum.toFixed(1)}℃</div>
+                          <div style={{fontSize:11,color:S.txt3}}>{r.acc?"+"+r.daily.toFixed(1)+"℃":"—"}</div>
+                        </td>
+                        <td style={{padding:"10px 12px",textAlign:"center"}}>
+                          {editIdx===i?(
+                            <button onClick={()=>saveEdit(i)} style={{background:S.green,color:"#fff",border:"none",borderRadius:4,padding:"3px 8px",fontSize:11,fontWeight:600,cursor:"pointer"}}>保存</button>
+                          ):(
+                            <button onClick={()=>{setEditIdx(i);setEditVal(r.temp.toString());}} style={{background:"none",border:"1px solid "+S.border2,borderRadius:4,padding:"3px 8px",fontSize:11,color:S.blue,cursor:"pointer"}}>編集</button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
+const container=document.getElementById("root");
+const root=ReactDOM.createRoot(container);
+root.render(<App/>);
+</script>
+</body>
+</html>
