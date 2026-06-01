@@ -50,12 +50,29 @@ function parseJMAText(text){
   const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(l=>l);
   function isDay(s){const n=parseInt(s,10);return !isNaN(n)&&n>=1&&n<=31&&String(n)===s;}
   function tryTemp(cols,start){
-    if(cols.length<start+4)return null;
-    for(let i=0;i<3;i++){const v=parseFloat(cols[start+i]);if(isNaN(v)||v<0)return null;}
-    const s=cols[start+3];
-    if(!s||s==="///"||s==="×"||s==="")return null;
-    const v=parseFloat(s);
-    return(!isNaN(v)&&v>=-40&&v<=50)?parseFloat(v.toFixed(1)):null;
+    let i=start;
+    // ① 気圧列をスキップ（大都市データは気温の前に約1000hPaの気圧列が1〜2列ある）
+    while(i<cols.length){
+      const v=parseFloat(cols[i]);
+      if(!isNaN(v)&&v>=800&&v<=1100){i++;}else break;
+    }
+    // ② 降水量3列をスキップ（数値0以上、または「--」等の欠測記号）
+    let pc=0;
+    while(i<cols.length&&pc<3){
+      const c=cols[i];const v=parseFloat(c);
+      const missing=(c==="--"||c==="---"||c==="");
+      const precip=(!isNaN(v)&&v>=0&&v<800);
+      if(missing||precip){i++;pc++;}else break;
+    }
+    if(pc<3)return null;
+    // ③ 平均気温＋直後の最高・最低で整合性チェック
+    const avg=parseFloat(cols[i]);
+    if(isNaN(avg)||avg<-40||avg>50)return null;
+    const mx=parseFloat(cols[i+1]),mn=parseFloat(cols[i+2]);
+    if(!isNaN(mx)&&!isNaN(mn)&&mx<=50&&mn>=-40){
+      if(!(mx+0.05>=avg&&avg+0.05>=mn))return null;
+    }
+    return parseFloat(avg.toFixed(1));
   }
   let pendingDay=null,pendingSkips=0;
   for(const line of lines){
@@ -320,6 +337,9 @@ function App(){
                   <li>下のテキスト欄に貼り付け（Ctrl+V）</li>
                   <li>「解析する」をタップ</li>
                 </ol>
+                <div style={{fontSize:11,color:"#1E40AF",marginTop:6,lineHeight:1.6,background:"#DBEAFE",borderRadius:8,padding:"8px 10px"}}>
+                  💡 新潟など気圧が表示される大都市の表でも、そのまま全部コピーして大丈夫です。
+                </div>
                 <a href="https://www.data.jma.go.jp/stats/etrn/index.php" target="_blank" rel="noopener noreferrer"
                   style={{display:"inline-block",marginTop:10,padding:"8px 14px",background:S.blue,color:"#fff",borderRadius:8,fontSize:13,fontWeight:700,textDecoration:"none"}}>
                   気象庁「例：新潟県」地点選択を開く →
